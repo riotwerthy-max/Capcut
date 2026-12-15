@@ -1,0 +1,32 @@
+name: Unzip project
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip
+        run: |
+          set -e
+          Z="$(find . -maxdepth 1 -name '*.zip' | head -1)"
+          if [ -z "$Z" ]; then echo "zip not found"; exit 0; fi
+          mkdir -p /tmp/x
+          unzip -q -o "$Z" -d /tmp/x
+          SRC="$(dirname "$(find /tmp/x -name bot.py -not -path '*__MACOSX*' | head -1)")"
+          rm -rf "$SRC/.github"
+          cp -a "$SRC"/. .
+          rm -f ./*.zip
+          mkdir -p deploy
+          if [ ! -f deploy/render-start.sh ]; then
+            printf '#!/bin/sh\nmkdir -p /app/data/assets\ncp -rn /app/assets/. /app/data/assets/ 2>/dev/null || true\nexec python bot.py\n' > deploy/render-start.sh
+          fi
+          sed -i '/^VOLUME/d' Dockerfile
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A
+          git commit -m "Unzip project" || exit 0
+          git push
