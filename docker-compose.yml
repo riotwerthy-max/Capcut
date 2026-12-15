@@ -1,0 +1,13 @@
+services:
+  nyshorts:
+    build: .
+    container_name: nyshorts
+    restart: unless-stopped          # автоперезапуск контейнера при сбое
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+      - ./assets:/app/assets
+    deploy:
+      resources:
+        limits:
+          memory: 4g
