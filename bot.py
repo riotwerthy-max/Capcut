@@ -263,7 +263,9 @@ def main() -> None:
             log.exception("Бот упал — перезапуск через %d с", delay)
             import time
             time.sleep(delay)
-            delay = min(delay * 2, 120)
+            # Re-exec so module-level aiogram routers are imported cleanly.
+            # Reusing attached Router objects after a failed startup crashes every retry.
+            os.execv(sys.executable, [sys.executable, *sys.argv])
 
 
 if __name__ == "__main__":
