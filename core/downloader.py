@@ -104,6 +104,11 @@ async def fetch_info(url: str) -> dict:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=False)
         except Exception as exc:  # noqa: BLE001
+            try:
+                from yt_dlp.version import __version__ as ytdlp_version
+            except Exception:  # noqa: BLE001
+                ytdlp_version = "unknown"
+            log.exception("yt-dlp fetch_info failed (video_id=%s, yt-dlp=%s)", extract_url(url)[1] if extract_url(url) else "unknown", ytdlp_version)
             raise _friendly_error(exc) or UserFacingError(
                 "Не удалось получить информацию о видео. Проверьте ссылку и попробуйте ещё раз.") from exc
         if not info:
@@ -325,6 +330,7 @@ async def resolve_streams(url: str) -> StreamInfo:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=False)
         except Exception as exc:  # noqa: BLE001
+            log.exception("yt-dlp resolve_streams failed")
             friendly = _friendly_error(exc)
             if friendly:
                 raise friendly from exc
