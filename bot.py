@@ -5,8 +5,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import os
 import shutil
+import signal
 import sys
 from logging.handlers import RotatingFileHandler
 
@@ -16,7 +19,8 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault
+from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault, Update
+from aiohttp import web
 
 from app.handlers import admin, errors, payments, user
 from app.middlewares import ThrottlingMiddleware, UserMiddleware
@@ -82,6 +86,72 @@ def check_environment(settings: Settings) -> list[str]:
         except ImportError:
             problems.append(f"Не установлен пакет {mod} — pip install -r requirements.txt")
     return problems
+
+
+async def run_webhook(bot: Bot, dp: Dispatcher, settings: Settings) -> None:
+    """Render web service entrypoint: receive Telegram updates and expose a health check."""
+    hostname = os.getenv("RENDER_EXTERNAL_HOSTNAME", "").strip()
+    if not hostname:
+        raise RuntimeError("RENDER_EXTERNAL_HOSTNAME is required for webhook mode")
+
+    secret = hashlib.sha256(settings.bot_token.encode("utf-8")).hexdigest()
+    webhook_path = f"/telegram/{secret}"
+
+    async def health(_request: web.Request) -> web.Response:
+        return web.json_response({"status": "ok"})
+
+    async def telegram_update(request: web.Request) -> web.Response:
+        if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != secret:
+            raise web.HTTPUnauthorized()
+        try:
+            payload = await request.json()
+            update = Update.model_validate(payload, context={"bot": bot})
+            await dp.feed_update(bot, update)
+        except Exception:  # noqa: BLE001
+            log.exception("Telegram webhook update failed")
+            raise web.HTTPInternalServerError()
+        return web.Response(text="ok")
+
+    app = web.Application()
+    app.router.add_get("/health", health)
+    app.router.add_post(webhook_path, telegram_update)
+
+    runner = web.AppRunner(app, access_log=None)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "10000")))
+    await site.start()
+    log.info("HTTP health server listening on 0.0.0.0:%s", os.getenv("PORT", "10000"))
+
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except (NotImplementedError, RuntimeError):
+            pass
+
+    startup_complete = False
+    try:
+        await dp.emit_startup(bot=bot)
+        startup_complete = True
+        await bot.delete_webhook(drop_pending_updates=False)
+        webhook_url = f"https://{hostname}{webhook_path}"
+        await bot.set_webhook(
+            url=webhook_url,
+            secret_token=secret,
+            allowed_updates=dp.resolve_used_update_types(),
+            drop_pending_updates=False,
+        )
+        log.info("Telegram webhook configured: https://%s/telegram/[secret]", hostname)
+        await stop_event.wait()
+    finally:
+        try:
+            await bot.delete_webhook(drop_pending_updates=False)
+        except Exception:  # noqa: BLE001
+            log.exception("Could not remove Telegram webhook during shutdown")
+        await runner.cleanup()
+        if startup_complete:
+            await dp.emit_shutdown(bot=bot)
 
 
 async def run_bot(settings: Settings) -> None:
@@ -164,8 +234,11 @@ async def run_bot(settings: Settings) -> None:
     dp.startup.register(on_startup)
     dp.shutdown.register(on_shutdown)
     try:
-        await bot.delete_webhook(drop_pending_updates=False)
-        await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types(), handle_signals=True)
+        if os.getenv("RENDER_EXTERNAL_HOSTNAME"):
+            await run_webhook(bot, dp, settings)
+        else:
+            await bot.delete_webhook(drop_pending_updates=False)
+            await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types(), handle_signals=True)
     finally:
         await bot.session.close()
 
