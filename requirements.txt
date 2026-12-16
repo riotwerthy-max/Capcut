@@ -1,4 +1,6 @@
 aiogram>=3.13,<4
-yt-dlp>=2024.10.22
+yt-dlp[default]>=2026.12.06
 faster-whisper>=1.0.3
 numpy>=1.26
+
+aiohttp>=3.9,<4
