@@ -134,7 +134,8 @@ async def run_webhook(bot: Bot, dp: Dispatcher, settings: Settings) -> None:
     try:
         await dp.emit_startup(bot=bot)
         startup_complete = True
-        await bot.delete_webhook(drop_pending_updates=False)
+        # Keep the webhook registered across Render restarts and free-tier sleep.
+        # Telegram's next update will wake a sleeping free web service.
         webhook_url = f"https://{hostname}{webhook_path}"
         await bot.set_webhook(
             url=webhook_url,
@@ -145,10 +146,8 @@ async def run_webhook(bot: Bot, dp: Dispatcher, settings: Settings) -> None:
         log.info("Telegram webhook configured: https://%s/telegram/[secret]", hostname)
         await stop_event.wait()
     finally:
-        try:
-            await bot.delete_webhook(drop_pending_updates=False)
-        except Exception:  # noqa: BLE001
-            log.exception("Could not remove Telegram webhook during shutdown")
+        # Do not delete the webhook here: Render may stop a free instance while idle.
+        # Keeping it registered lets Telegram wake the service with the next update.
         await runner.cleanup()
         if startup_complete:
             await dp.emit_shutdown(bot=bot)
